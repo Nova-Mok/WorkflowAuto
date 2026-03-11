@@ -1,0 +1,113 @@
+version: "3.9"
+
+services:
+  platform-auth-service:
+    build: ./platform-auth-service
+    ports:
+      - "8001:8001"
+    environment:
+      - ENV=local
+      - SQLITE_PATH=/data/credentials.db
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+    volumes:
+      - auth-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  aspire-mcp-server:
+    build: ./aspire-mcp-server
+    ports:
+      - "8002:8002"
+    environment:
+      - AUTH_SERVICE_URL=http://platform-auth-service:8001
+      - AUTH_SERVICE_INTERNAL_KEY=${INTERNAL_API_KEY}
+      - ASPIRE_BASE_URL=${ASPIRE_BASE_URL}
+    depends_on:
+      platform-auth-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  workflow-engine:
+    build: ./workflow-engine
+    ports:
+      - "8004:8004"
+    environment:
+      - WORKFLOW_ENGINE_PORT=8004
+      - NODE_ENV=development
+      - LOG_LEVEL=info
+      - WORKFLOW_DB_URL=postgresql://aspire_user:aspire_pass@postgres:5432/aspire_platform
+      - WORKFLOW_REDIS_URL=redis://redis:6379
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - AUTH_SERVICE_URL=http://platform-auth-service:8001
+      - AUTH_SERVICE_INTERNAL_KEY=workflow-engine-key
+      - ASPIRE_MCP_URL=http://aspire-mcp-server:8002
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      platform-auth-service:
+        condition: service_healthy
+      aspire-mcp-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  workflow-ui:
+    build: ./workflow-ui
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_WORKFLOW_ENGINE_URL=http://localhost:8004
+    depends_on:
+      workflow-engine:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: aspire_platform
+      POSTGRES_USER: aspire_user
+      POSTGRES_PASSWORD: aspire_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aspire_user -d aspire_platform"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  auth-data:
+  postgres_data:
+  redis_data:
+
+networks:
+  default:
+    name: aspire_platform
